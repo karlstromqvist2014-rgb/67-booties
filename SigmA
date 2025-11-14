@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Pil som skjuter inkommande bollar</title>
+<style>
+  body { margin:0; background:#111; color:#eee; font-family:Arial,Helvetica,sans-serif; display:flex; flex-direction:column; align-items:center; min-height:100vh; }
+  header { margin-top:18px; text-align:center; }
+  canvas { background:#072033; display:block; margin:16px auto; border:4px solid #054; border-radius:6px; }
+  .info { margin-bottom:20px; font-size:16px; }
+  .overlay {
+    position: absolute; left:0; top:0; right:0; bottom:0;
+    display:flex; align-items:center; justify-content:center;
+    pointer-events:none;
+  }
+  .center-box {
+    background: rgba(0,0,0,0.6); padding:18px 26px; border-radius:10px; color:#fff; pointer-events:auto;
+    text-align:center;
+  }
+  button { margin-top:12px; padding:8px 12px; font-size:14px; border-radius:6px; border:none; cursor:pointer; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Pil som skjuter inkommande bollar</h1>
+    <p style="margin:4px 0 0 0;">Använd ← och → för att flytta. Tryck ↑ eller mellanslag för att skjuta.</p>
+  </header>
+
+  <canvas id="game" width="700" height="520"></canvas>
+  <div class="info">Poäng: <span id="score">0</span> — Liv: <span id="lives">3</span></div>
+
+  <div id="uiOverlay" class="overlay" style="display:none;">
+    <div class="center-box" id="overlayBox">
+      <h2 id="overlayTitle">Game Over</h2>
+      <p id="overlayText">Poäng: 0</p>
+      <button id="restartBtn">Starta om</button>
+    </div>
+  </div>
+
+<script>
+// --- Setup ---
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width;
+const H = canvas.height;
+
+let score = 0;
+let lives = 3;
+const scoreEl = document.getElementById('score');
+const livesEl = document.getElementById('lives');
+const overlay = document.getElementById('uiOverlay');
+const overlayTitle = document.getElementById('overlayTitle');
+const overlayText = document.getElementById('overlayText');
+document.getElementById('restartBtn').addEventListener('click', startGame);
+
+// --- Spelobjekt ---
+const player = {
+  x: W/2,
+  y: H - 40,
+  width: 34,
+  height: 34,
+  speed: 6,
+  reloadTime: 220, // ms mellan skott
+  lastShot: 0
+};
+
+const bullets = []; // skjuts uppåt
+const enemies = []; // inkommande bollar
+let lastSpawn = 0;
+let spawnInterval = 900; // ms (minskar med tiden)
+let running = false;
+let lastFrameTime = 0;
+
+// --- Controls ---
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (["ArrowUp","ArrowLeft","ArrowRight","Space"].includes(e.code)) e.preventDefault();
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// --- Utility ---
+function rand(min,max){ return Math.random()*(max-min)+min; }
+
+// Circle vs Rectangle collision
+function circleRectCollision(cx, cy, r, rx, ry, rw, rh){
+  // hitta närmaste punkt på rektangeln till cirkelns centrum
+  const nearestX = Math.max(rx, Math.min(cx, rx + rw));
+  const nearestY = Math.max(ry, Math.min(cy, ry + rh));
+  const dx = cx - nearestX;
+  const dy = cy - nearestY;
+  return (dx*dx + dy*dy) <= (r*r);
+}
+
+function rectRectCollision(a, b){
+  return !(a.x + a.width < b.x || a.x > b.x + b.width || a.y + a.height < b.y || a.y > b.y + b.height);
+}
+
+function spawnEnemy(){
+  // En "boll" släpps från toppen med slumpad storlek och hastighet
+  const radius = Math.floor(rand(10, 30));
+  const x = rand(radius, W - radius);
+  const speed = rand(1.1, 2.6) + Math.min(2.5, score / 30); // blir lite snabbare med poäng
+  enemies.push({
+    x, y: -radius - 10, r: radius, speed,
+    colorSeed: Math.random()
+  });
+}
+
+// --- Game logic ---
+function update(dt){
+  // Player movement
+  if (keys['ArrowLeft'] || keys['KeyA']) player.x -= player.speed;
+  if (keys['ArrowRight'] || keys['KeyD']) player.x += player.speed;
+  player.x = Math.max(player.width/2, Math.min(W - player.width/2, player.x));
+
+  // Shooting
+  const now = performance.now();
+  if ((keys['ArrowUp'] || keys['Space']) && now - player.lastShot > player.reloadTime){
+    // skapa bullet
+    bullets.push({
+      x: player.x,
+      y: player.y - player.height/2 - 6,
+      w: 6,
+      h: 12,
+      speed: 7
+    });
+    player.lastShot = now;
+  }
+
+  // Update bullets
+  for (let i = bullets.length - 1; i >= 0; i--){
+    const b = bullets[i];
+    b.y -= b.speed;
+    if (b.y + b.h < 0) bullets.splice(i,1);
+  }
+
+  // Spawn enemies over tid
+  if (now - lastSpawn > spawnInterval){
+    spawnEnemy();
+    lastSpawn = now;
+    // göra spawn snabbare gradvis men inte under 350ms
+    spawnInterval = Math.max(350, spawnInterval - 6 * Math.random());
+  }
+
+  // Update enemies
+  for (let i = enemies.length - 1; i >= 0; i--){
+    const e = enemies[i];
+    e.y += e.speed;
+    // kollision mot spelare (rektangel-triangel approximations): om bollen når botten -> spiller hit
+    if (e.y - e.r > H){
+      enemies.splice(i,1);
+      lives -= 1;
+      livesEl.textContent = lives;
+      if (lives <= 0) endGame();
+      continue;
+    }
+
+    // kolla kollisions med bullets
+    for (let j = bullets.length - 1; j >= 0; j--){
+      const b = bullets[j];
+      // kolla circle-rect (boll mot skott rektangel)
+      if (circleRectCollision(e.x, e.y, e.r, b.x - b.w/2, b.y - b.h/2, b.w, b.h)){
+        // träff
+        bullets.splice(j,1);
+        // dela stora bollar i mindre eller ta bort
+        if (e.r > 15){
+          // dela i 2 mindre bollar
+          const newR = e.r * 0.55;
+          const angle = rand(-1.1, 1.1);
+          enemies.push({ x: e.x - 8, y: e.y, r: newR, speed: e.speed + 0.4, colorSeed: Math.random() });
+          enemies.push({ x: e.x + 8, y: e.y, r: newR, speed: e.speed + 0.6, colorSeed: Math.random() });
+        }
+        // poäng: större bollar ger mer poäng
+        score += Math.round(10 + e.r);
+        scoreEl.textContent = score;
+        enemies.splice(i,1);
+        break;
+      }
+    }
+  }
+}
+
+function drawPlayer(){
+  // Rita en pil/triangel centrerad vid player.x, player.y
+  ctx.save();
+  ctx.translate(player.x, player.y);
+  ctx.beginPath();
+  ctx.moveTo(0, -player.height/2);
+  ctx.lineTo(-player.width/2, player.height/2);
+  ctx.lineTo(player.width/2, player.height/2);
+  ctx.closePath();
+  ctx.fillStyle = '#ffd166';
+  ctx.fill();
+  // pilens mittstreck
+  ctx.beginPath();
+  ctx.moveTo(0, -player.height/4);
+  ctx.lineTo(0, player.height/2);
+  ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function draw(){
+  // bakgrund gradient
+  ctx.clearRect(0,0,W,H);
+  const grad = ctx.createLinearGradient(0,0,0,H);
+  grad.addColorStop(0, '#072033');
+  grad.addColorStop(1, '#001219');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0,0,W,H);
+
+  // rita bullets
+  ctx.fillStyle = '#fff';
+  for (const b of bullets){
+    ctx.save();
+    ctx.translate(b.x - b.w/2, b.y - b.h/2);
+    ctx.fillRect(0,0,b.w,b.h);
+    ctx.restore();
+  }
+
+  // rita enemies (bollar)
+  for (const e of enemies){
+    const hue = Math.floor(200 + e.colorSeed * 120);
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r, 0, Math.PI*2);
+    const g = ctx.createRadialGradient(e.x - e.r*0.4, e.y - e.r*0.4, Math.max(2, e.r*0.2), e.x, e.y, e.r);
+    g.addColorStop(0, `hsla(${hue},85%,70%,1)`);
+    g.addColorStop(1, `hsla(${hue},65%,35%,1)`);
+    ctx.fillStyle = g;
+    ctx.fill();
+    // highlight
+    ctx.beginPath();
+    ctx.arc(e.x - e.r*0.4, e.y - e.r*0.5, Math.max(2, e.r*0.3), 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.fill();
+  }
+
+  // player
+  drawPlayer();
+
+  // HUD - enkel
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  ctx.fillRect(8,8,160,36);
+  ctx.fillStyle = '#fff';
+  ctx.font = '16px Arial';
+  ctx.fillText('Poäng: ' + score, 14, 30);
+  ctx.fillText('Liv: ' + lives, 110, 30);
+}
+
+function loop(timestamp){
+  if (!running) return;
+  if (!lastFrameTime) lastFrameTime = timestamp;
+  const dt = timestamp - lastFrameTime;
+  lastFrameTime = timestamp;
+
+  update(dt);
+  draw();
+
+  requestAnimationFrame(loop);
+}
+
+function endGame(){
+  running = false;
+  overlay.style.display = 'flex';
+  overlayTitle.textContent = 'Game Over';
+  overlayText.textContent = `Din poäng: ${score}`;
+}
+
+function startGame(){
+  // återställ allt
+  score = 0;
+  lives = 3;
+  scoreEl.textContent = score;
+  livesEl.textContent = lives;
+  bullets.length = 0;
+  enemies.length = 0;
+  spawnInterval = 900;
+  lastSpawn = performance.now();
+  player.x = W/2;
+  player.lastShot = 0;
+  overlay.style.display = 'none';
+  running = true;
+  lastFrameTime = 0;
+  requestAnimationFrame(loop);
+}
+
+// Starta automatiskt första gången
+startGame();
+
+// Enkel paus / återuppta med P
+window.addEventListener('keydown', e => {
+  if (e.code === 'KeyP'){
+    if (running){ running = false; overlay.style.display = 'flex'; overlayTitle.textContent = 'Paus'; overlayText.textContent = 'Tryck Starta om för att börja om eller ladda om sidan för att återuppta.'; }
+    else { startGame(); }
+  }
+});
+</script>
+</body>
+</html>
